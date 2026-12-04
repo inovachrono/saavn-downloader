@@ -1,5 +1,5 @@
 from ..download_manager import SONGS, has_320, tags_from_song_details
-from ..helper import ANDROID_PARAMS, SaavnError, api_post, webapi_get
+from ..helper import SaavnError
 
 
 class Song:
@@ -8,14 +8,13 @@ class Song:
         self.manager = manager
 
     def get_song_id(self, url):
-        data = webapi_get(self.session, url, "song")
-        songs = data.get("songs") if isinstance(data, dict) else None
-        if not songs:
+        song_id = self.manager.api.url_id(url, "song")
+        if not song_id:
             raise SaavnError(f"Could not find a song at {url}")
-        return songs[0]["id"]
+        return song_id
 
     def get_song(self, song_id):
-        data = api_post(self.session, {**ANDROID_PARAMS, "__call": "song.getDetails", "pids": song_id})
+        data = self.manager.api.call("song.getDetails", pids=song_id)
         if song_id not in data:
             raise SaavnError(f"No song found with ID {song_id}")
         return data[song_id]

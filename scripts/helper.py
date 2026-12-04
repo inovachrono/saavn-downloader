@@ -13,6 +13,8 @@ DOWNLOAD_TIMEOUT = 60
 # jiosaavn starts answering 403 after a burst of calls
 API_MIN_GAP = 2.0
 RATE_LIMIT_STATUSES = (403, 429)
+# with a database, how long a later run waits after a rate limit before asking again
+BLOCK_SECONDS = 30 * 60
 
 BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36",
@@ -55,28 +57,41 @@ RECOVERABLE_ERRORS = (SaavnError, requests.RequestException, KeyError, IndexErro
 
 
 class Throttle:
-    """Spaces out api.php calls, and stops them for the rest of the run once jiosaavn starts rate-limiting."""
+    """Spaces out api.php calls, and stops them for the rest of the run once jiosaavn starts rate-limiting.
+    With a store (the database), the last call and a block carry over to the next run."""
 
-    def __init__(self, min_gap=API_MIN_GAP, clock=time.monotonic, sleep=time.sleep):
+    def __init__(self, min_gap=API_MIN_GAP, clock=time.time, sleep=time.sleep, store=None):
         self.min_gap = min_gap
         self.clock = clock
         self.sleep = sleep
+        self.store = store
         self.last_call = None
         self.blocked_by = None
 
     def before_call(self):
         if self.blocked_by:
             raise RateLimited(f"JioSaavn is rate-limiting (HTTP {self.blocked_by}), no more API calls this run")
-        if self.last_call is not None:
-            wait = self.min_gap - (self.clock() - self.last_call)
+        last_call = self.last_call
+        if self.store is not None:
+            blocked_until = self.store.get("blocked_until")
+            if blocked_until and self.clock() < blocked_until:
+                until = time.strftime("%H:%M", time.localtime(blocked_until))
+                raise RateLimited(f"JioSaavn was rate-limiting recently, no API calls until {until}")
+            last_call = max(filter(None, (last_call, self.store.get("last_call_at"))), default=None)
+        if last_call is not None:
+            wait = self.min_gap - (self.clock() - last_call)
             if wait > 0:
-                self.sleep(wait)
+                self.sleep(min(wait, self.min_gap))
         self.last_call = self.clock()
+        if self.store is not None:
+            self.store.set("last_call_at", self.last_call)
 
     def block(self, status):
         if not self.blocked_by:
             print(f"JioSaavn is rate-limiting (HTTP {status}), stopping API calls for this run")
         self.blocked_by = status
+        if self.store is not None:
+            self.store.set("blocked_until", self.clock() + BLOCK_SECONDS)
 
     def check(self, response):
         if response.status_code in RATE_LIMIT_STATUSES:
@@ -211,4 +226,9 @@ def parse_args(argv=None):
     parser.add_argument("-f", "--file", help="File with the URLs of songs, albums, playlists, artists")
     parser.add_argument("--dry-run", action="store_true", help="Show what would be downloaded without downloading it")
     parser.add_argument("--limit", type=int, help="Stop after this many songs")
+    parser.add_argument("--db", help="Database of saved JioSaavn details (default: saavn.db next to main.py)")
+    parser.add_argument("--no-db", action="store_true", help="Don't use the database; ask JioSaavn for everything")
+    parser.add_argument("--no-api", action="store_true",
+                        help="Don't call the JioSaavn API, only use saved details (songs are still downloaded)")
+    parser.add_argument("--refresh", action="store_true", help="Ask JioSaavn again even for details saved recently")
     return parser.parse_args(argv)

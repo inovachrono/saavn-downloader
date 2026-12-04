@@ -2,16 +2,20 @@ import getpass
 import os
 import sys
 
+from scripts import helper
 from scripts.content.album import Album
 from scripts.content.artist import Artist
 from scripts.content.playlist import Playlist
 from scripts.content.song import Song
 from scripts.download_manager import LimitReached, Manager
-from scripts.helper import RECOVERABLE_ERRORS, create_session, parse_args, scan_url
+from scripts.helper import RECOVERABLE_ERRORS, SaavnError, create_session, parse_args, scan_url
+from scripts.library import Api, Database
 from scripts.saavnaccount import Account
 
 CONTENT_TYPES = {"album": Album, "playlist": Playlist, "song": Song}
-DOWNLOAD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "Downloads")
+HERE = os.path.dirname(os.path.abspath(__file__))
+DOWNLOAD_DIR = os.path.join(HERE, "Downloads")
+DB_PATH = os.path.join(HERE, "saavn.db")
 
 
 def read_urls(filepath):
@@ -73,13 +77,35 @@ def run_downloads(args, session, manager):
     return failed == 0
 
 
+def check_args(args):
+    if args.limit is not None and args.limit < 1:
+        return "--limit must be 1 or more"
+    if args.no_db and (args.no_api or args.refresh or args.db):
+        return "--no-api, --refresh and --db need the database, so they can't be used with --no-db"
+    if args.no_api and args.refresh:
+        return "Use only one of --no-api and --refresh"
+    if args.no_api and args.user:
+        return "-user signs in through the API, so it can't be used with --no-api"
+    return None
+
+
 def main(argv=None):
     args = parse_args(argv)
-    if args.limit is not None and args.limit < 1:
-        print("--limit must be 1 or more")
+    problem = check_args(args)
+    if problem:
+        print(problem)
         return 2
     session = create_session()
-    manager = Manager(session, args.outFolder or DOWNLOAD_DIR, dry_run=args.dry_run, limit=args.limit)
+    db = None
+    if not args.no_db:
+        try:
+            db = Database(args.db or DB_PATH)
+        except (SaavnError, OSError) as e:
+            print(f"Error: {e}")
+            return 2
+        helper.API_THROTTLE.store = db
+    api = Api(session, db, offline=args.no_api, refresh=args.refresh)
+    manager = Manager(session, args.outFolder or DOWNLOAD_DIR, dry_run=args.dry_run, limit=args.limit, api=api)
     try:
         ok = run_account(args, session, manager) if args.user else run_downloads(args, session, manager)
     except RECOVERABLE_ERRORS as e:
@@ -91,6 +117,10 @@ def main(argv=None):
     except KeyboardInterrupt:
         print("\nCancelled")
         return 130
+    finally:
+        if db is not None:
+            helper.API_THROTTLE.store = None
+            db.close()
     ok = ok and manager.failures == 0
     print("DONE" if ok else "Finished with errors")
     return 0 if ok else 1

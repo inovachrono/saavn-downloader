@@ -1,7 +1,7 @@
 import html
 
 from ..download_manager import PLAYLISTS
-from ..helper import SaavnError, api_get, webapi_get
+from ..helper import SaavnError
 
 
 class Playlist:
@@ -10,13 +10,13 @@ class Playlist:
         self.manager = manager
 
     def get_playlist_id(self, url):
-        data = webapi_get(self.session, url, "playlist", p=1, n=20)
-        if not data.get("id"):
+        playlist_id = self.manager.api.url_id(url, "playlist", p=1, n=20)
+        if not playlist_id:
             raise SaavnError(f"Could not find a playlist at {url}")
-        return str(data["id"])
+        return playlist_id
 
     def get_playlist(self, playlist_id):
-        playlist = api_get(self.session, "playlist.getDetails", listid=playlist_id)
+        playlist = self.manager.api.call("playlist.getDetails", listid=playlist_id)
         if "songs" not in playlist:
             raise SaavnError(f"No playlist found with ID {playlist_id}")
         return playlist

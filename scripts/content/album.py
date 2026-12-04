@@ -1,7 +1,7 @@
 import html
 
 from ..download_manager import ALBUMS
-from ..helper import SaavnError, api_get, webapi_get
+from ..helper import SaavnError
 
 
 class Album:
@@ -10,13 +10,13 @@ class Album:
         self.manager = manager
 
     def get_album_id(self, url):
-        data = webapi_get(self.session, url, "album")
-        if not data.get("id"):
+        album_id = self.manager.api.url_id(url, "album")
+        if not album_id:
             raise SaavnError(f"Could not find an album at {url}")
-        return str(data["id"])
+        return album_id
 
     def get_album(self, album_id):
-        album = api_get(self.session, "content.getAlbumDetails", albumid=album_id)
+        album = self.manager.api.call("content.getAlbumDetails", albumid=album_id)
         if "songs" not in album:
             raise SaavnError(f"No album found with ID {album_id}")
         return album

@@ -8,6 +8,7 @@ from mutagen.mp4 import MP4, MP4Cover
 
 from . import helper
 from .helper import RATE_LIMIT_STATUSES, RECOVERABLE_ERRORS, REQUEST_TIMEOUT, RateLimited, download_file, sanitize_name
+from .library import Api
 from .pyDes import ECB, PAD_PKCS5, des
 
 DES_KEY = b"38346591"
@@ -72,8 +73,10 @@ class LimitReached(Exception):
 
 
 class Manager:
-    def __init__(self, session, out_folder, dry_run=False, limit=None):
+    def __init__(self, session, out_folder, dry_run=False, limit=None, api=None):
         self.session = session
+        # without a database, api passes every call straight to jiosaavn
+        self.api = api or Api(session)
         self.out_folder = os.path.abspath(out_folder)
         self.des_cipher = des(DES_KEY, ECB, b"\0" * 8, pad=None, padmode=PAD_PKCS5)
         self.failures = 0

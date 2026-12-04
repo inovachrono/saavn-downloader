@@ -122,6 +122,22 @@ uv run main.py -user -p --dry-run
 uv run main.py -user -p --limit 2
 ```
 
+### Saved details
+
+The script saves what JioSaavn tells it about albums, songs, artists and podcasts in `saavn.db`, next to `main.py`, and reuses it instead of asking again:
+
+- **Albums and songs** are kept for about 30 days. **Artists and podcasts** are kept for about 7 days.
+- **Playlists** are always fetched again, since they change; the saved copy is used only if JioSaavn can't be reached.
+- **Albums or songs JioSaavn no longer has** are remembered too, and asked about again after a week. Their last known details stay in the database.
+
+A dry run fills the database, so the real run after it doesn't ask JioSaavn again.
+
+- `--refresh` asks JioSaavn again for everything in this run.
+- `--no-api` makes no API calls at all and uses only saved details, even old ones. Songs are still downloaded.
+- `--db <file>` uses another database file. `--no-db` turns the database off.
+
+If a run gets rate-limited, the next run (with the database) waits 30 minutes before calling JioSaavn again. Only one run can use a database at a time.
+
 ## Known issues
 
 - Cloning doesn't work with the Saavn-Download-Reloaded package

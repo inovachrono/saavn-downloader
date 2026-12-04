@@ -2,7 +2,7 @@ import math
 
 from .album import Album
 from ..download_manager import ARTISTS
-from ..helper import RECOVERABLE_ERRORS, SaavnError, api_get, webapi_get
+from ..helper import RECOVERABLE_ERRORS, RateLimited, SaavnError
 
 PAGE_SIZE = 10
 
@@ -14,22 +14,36 @@ class Artist:
         self.songs_only = songs_only
 
     def get_artist_id(self, url):
-        data = webapi_get(self.session, url, "artist", p="", n_song=10, n_album=14,
-                          sub_type="", category="", sort_order="")
-        if not data.get("artistId"):
+        artist_id = self.manager.api.url_id(url, "artist", p="", n_song=10, n_album=14,
+                                            sub_type="", category="", sort_order="")
+        if not artist_id:
             raise SaavnError(f"Could not find an artist at {url}")
-        return str(data["artistId"])
+        return artist_id
 
     def get_artist_page(self, artist_id, **params):
-        return api_get(self.session, "artist.getArtistPageDetails", artistId=artist_id, **params)
+        return self.manager.api.call("artist.getArtistPageDetails", artistId=artist_id, **params)
+
+    def get_pages(self, name, artist_id, total, section):
+        # all pages are fetched together and kept as one list, so pages fetched at different times can't drift apart
+        def fetch():
+            items, complete = [], True
+            for page in range(math.ceil(total / PAGE_SIZE)):
+                print(f"Getting {name} page {page + 1}")
+                try:
+                    data = self.get_artist_page(artist_id, **{f"n_{name}": PAGE_SIZE, "page": page})
+                    items.extend(data[section][f"{name}s"])
+                except RateLimited:
+                    # no point asking for the other pages; the saved list (if any) is used instead
+                    raise
+                except RECOVERABLE_ERRORS as e:
+                    self.manager.record_failure(f"Error getting {name} page {page + 1}: {e}")
+                    complete = False
+            return items, complete
+
+        return self.manager.api.cached_list(f"artist-{name}s", {"artistId": artist_id, "total": total}, fetch)
 
     def get_album_ids(self, artist_id, total_albums):
-        album_ids = []
-        for page in range(math.ceil(total_albums / PAGE_SIZE)):
-            print(f"Getting album page {page + 1}")
-            data = self.get_artist_page(artist_id, n_album=PAGE_SIZE, page=page)
-            album_ids.extend(album["albumid"] for album in data["topAlbums"]["albums"])
-        return album_ids
+        return [album["albumid"] for album in self.get_pages("album", artist_id, total_albums, "topAlbums")]
 
     def download_all_albums(self, artist_id, artist):
         total = int(artist["topAlbums"]["total"])
@@ -48,15 +62,8 @@ class Artist:
         total = int(artist["topSongs"]["total"])
         print(f"Total songs of the artist: {total}")
         artist_folder = self.manager.with_id(artist.get("name"), artist_id)
-        for page in range(math.ceil(total / PAGE_SIZE)):
-            print(f"Getting song page {page + 1}")
-            try:
-                data = self.get_artist_page(artist_id, n_song=PAGE_SIZE, page=page)
-                songs = data["topSongs"]["songs"]
-            except RECOVERABLE_ERRORS as e:
-                self.manager.record_failure(f"Error getting song page {page + 1}: {e}")
-                continue
-            self.manager.download_songs(songs, ARTISTS, artist_folder)
+        songs = self.get_pages("song", artist_id, total, "topSongs")
+        self.manager.download_songs(songs, ARTISTS, artist_folder)
 
     def start_download(self, url):
         artist_id = self.get_artist_id(url)

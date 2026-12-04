@@ -2,7 +2,7 @@ import os
 from urllib.parse import urlparse
 
 from ..download_manager import SHOWS
-from ..helper import RECOVERABLE_ERRORS, api_get
+from ..helper import RECOVERABLE_ERRORS
 
 
 class Podcast:
@@ -11,11 +11,11 @@ class Podcast:
         self.manager = manager
 
     def get_show(self, show_id):
-        home = api_get(self.session, "show.getHomePage", show_id=show_id)
+        home = self.manager.api.call("show.getHomePage", show_id=show_id)
         seasons = {}
         for number, season in enumerate(home["seasons"], start=1):
-            seasons[number] = api_get(
-                self.session, "show.getAllEpisodes", season_number=number, show_id=show_id,
+            seasons[number] = self.manager.api.call(
+                "show.getAllEpisodes", season_number=number, show_id=show_id,
                 n=season["more_info"]["numEpisodes"], sort_order="asc",
             )
         return seasons
