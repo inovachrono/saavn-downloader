@@ -73,10 +73,11 @@ class LimitReached(Exception):
 
 
 class Manager:
-    def __init__(self, session, out_folder, dry_run=False, limit=None, api=None):
+    def __init__(self, session, out_folder, dry_run=False, limit=None, api=None, library=None):
         self.session = session
-        # without a database, api passes every call straight to jiosaavn
+        # without a database, api passes every call straight to jiosaavn, and no files are recorded
         self.api = api or Api(session)
+        self.library = library
         self.out_folder = os.path.abspath(out_folder)
         self.des_cipher = des(DES_KEY, ECB, b"\0" * 8, pad=None, padmode=PAD_PKCS5)
         self.failures = 0
@@ -103,9 +104,17 @@ class Manager:
     def get_download_location(self, *folders, filename):
         return os.path.join(self.out_folder, *folders, filename)
 
-    def download(self, label, location, url, tags=None):
+    def download(self, label, location, url, tags=None, item=None):
+        """item: (collection, collection id, song id), so the library can recognise the song under any name."""
+        if self.library and item:
+            reason = self.library.check(item, write=not self.dry_run)
+            if reason:
+                print(f"Skipped, {reason}: {label}")
+                return False
         if os.path.isfile(location):
             print(f"Already downloaded: {label}")
+            if self.library and item and not self.dry_run:
+                self.library.record(location, item)
             return False
         if self.limit is not None and self.count >= self.limit:
             raise LimitReached
@@ -116,20 +125,25 @@ class Manager:
         if self.cdn_blocked_by:
             raise RateLimited(f"JioSaavn is rate-limiting (HTTP {self.cdn_blocked_by}), skipped")
         print(f"Downloading {label}")
+        kbps = 320 if "_320.mp4" in url else 160 if "_160.mp4" in url else None
+        fallback_status = None
         try:
             part_path = self.fetch(url, location)
         except requests.HTTPError as e:
             # only a missing file means there's no 320 kbps version
-            if "_320.mp4" not in url or e.response is None or e.response.status_code != 404:
+            if kbps != 320 or e.response is None or e.response.status_code != 404:
                 raise
             print("No 320 kbps version, downloading 160 kbps instead")
             part_path = self.fetch(url.replace("_320.mp4", "_160.mp4"), location)
+            kbps, fallback_status = 160, 404
         if tags:
             try:
                 self.add_tags(part_path, tags)
             except Exception as e:
                 print(f"Error adding metadata: {e}")
         os.replace(part_path, location)
+        if self.library and item:
+            self.library.record(location, item, requested_kbps=kbps, fallback_status=fallback_status, downloaded=True)
         return True
 
     def fetch(self, url, location):
@@ -146,7 +160,8 @@ class Manager:
                 raise RateLimited(f"JioSaavn is rate-limiting downloads (HTTP {status})") from e
             raise
 
-    def download_songs(self, songs, *folders, album_artist=None, numbered=False):
+    def download_songs(self, songs, *folders, album_artist=None, numbered=False, collection=None):
+        """collection: (kind, id) of what the songs belong to, e.g. ("album", "1050719")."""
         for position, song in enumerate(songs, start=1):
             try:
                 dec_url = self.decrypt_url(song["encrypted_media_url"], has_320(song))
@@ -158,7 +173,8 @@ class Manager:
                 # the api has no track numbers, but it lists an album's songs in track order
                 if numbered:
                     tags["track"] = (position, len(songs))
-                self.download(filename, location, dec_url, tags)
+                item = (collection[0], str(collection[1]), song["id"]) if collection else None
+                self.download(filename, location, dec_url, tags, item=item)
             except RECOVERABLE_ERRORS as e:
                 self.record_failure(f"Download error for {song.get('song', 'unknown song')}: {e}")
 

@@ -40,7 +40,8 @@ class Podcast:
                     filename = self.manager.format_filename(episode["title"], episode["id"], ext)
                     location = self.manager.get_download_location(SHOWS, show_folder, season_name, filename=filename)
                     # TODO: add tags for podcast episodes
-                    self.manager.download(f"{show_name} - {season_name} - {filename}", location, dec_url)
+                    self.manager.download(f"{show_name} - {season_name} - {filename}", location, dec_url,
+                                          item=("show", str(show_id), episode["id"]))
                 except RECOVERABLE_ERRORS as e:
                     self.manager.record_failure(f"Download error: {e}")
 

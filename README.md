@@ -138,6 +138,33 @@ A dry run fills the database, so the real run after it doesn't ask JioSaavn agai
 
 If a run gets rate-limited, the next run (with the database) waits 30 minutes before calling JioSaavn again. Only one run can use a database at a time.
 
+### Your libraries
+
+The database also records every song the script downloads, by its JioSaavn ID. A song isn't downloaded again if it's already in any library the database knows about. That holds even if JioSaavn renamed it, or you renamed the file (keeping the `[id]` in the name), or the copy is in another library, such as a phone.
+
+- **Albums:** an album downloaded from an artist's page is recognised when you later download it from its own page. The files stay under `Artists/`.
+- **Playlists:** a playlist song that's also in an album is still downloaded into the playlist folder.
+
+Commands, each of which runs on its own:
+
+- `--scan [folder]` records the songs already in a folder (by default the download folder). Files the script didn't make, such as hand-added ones, are left out. Songs recorded before but no longer there are marked missing, so they can be downloaded again.
+- `--scan-listing <file> --library <name>` does the same from a file listing of a library elsewhere, with one `size|path` (or `size<TAB>path`) line per file. For a phone over ADB:
+
+  ```sh
+  adb shell "cd /sdcard/Music && find . -type f -exec stat -c '%s|%n' {} +" > phone.txt
+  uv run main.py --scan-listing phone.txt --library phone
+  ```
+
+- `--forget <path or song ID>` marks a song as removed on purpose, so it isn't downloaded again. For example, a duplicate you deleted:
+
+  ```sh
+  uv run main.py --forget "Albums/Billu [40146732]/You Get Me Rockin & Reeling (Video Edit) [OFTUJhPb].mp4"
+  ```
+
+- `--import-albums <albums.json>` loads saved album details, so they aren't fetched again. Albums missing details the tags need are left out.
+
+`--library <name>` names the library being downloaded into or scanned. Without it, a library is known by its folder.
+
 ## Known issues
 
 - Cloning doesn't work with the Saavn-Download-Reloaded package

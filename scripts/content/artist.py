@@ -63,7 +63,7 @@ class Artist:
         print(f"Total songs of the artist: {total}")
         artist_folder = self.manager.with_id(artist.get("name"), artist_id)
         songs = self.get_pages("song", artist_id, total, "topSongs")
-        self.manager.download_songs(songs, ARTISTS, artist_folder)
+        self.manager.download_songs(songs, ARTISTS, artist_folder, collection=("artist", artist_id))
 
     def start_download(self, url):
         artist_id = self.get_artist_id(url)

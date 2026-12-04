@@ -231,4 +231,12 @@ def parse_args(argv=None):
     parser.add_argument("--no-api", action="store_true",
                         help="Don't call the JioSaavn API, only use saved details (songs are still downloaded)")
     parser.add_argument("--refresh", action="store_true", help="Ask JioSaavn again even for details saved recently")
+    parser.add_argument("--library", help="Name for the library being downloaded into or scanned (default: its folder)")
+    parser.add_argument("--scan", nargs="?", const="", metavar="FOLDER",
+                        help="Record the songs already in a folder (default: the download folder), then exit")
+    parser.add_argument("--scan-listing", metavar="FILE",
+                        help="Record the songs in a 'size|path' listing of a library elsewhere (needs --library)")
+    parser.add_argument("--forget", nargs="+", metavar="PATH_OR_ID",
+                        help="Mark files (by path or song ID) as removed on purpose, so they aren't downloaded again")
+    parser.add_argument("--import-albums", metavar="FILE", help="Load saved album details from an albums.json file")
     return parser.parse_args(argv)

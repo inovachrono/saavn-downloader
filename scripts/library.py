@@ -1,9 +1,11 @@
-"""The local database: cached JioSaavn answers and the throttle's state, shared between runs."""
+"""The local database: cached JioSaavn answers, the throttle's state, and the song files in each library."""
 import json
 import os
 import random
+import re
 import sqlite3
 import time
+import unicodedata
 
 import requests
 
@@ -12,7 +14,10 @@ from .helper import ANDROID_PARAMS, RateLimited, SaavnError, api_get, api_post, 
 DAY = 86400
 GONE_TTL = 7 * DAY
 EXPIRY_SPREAD = 0.2
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+AUDIO_EXTENSIONS = (".mp4", ".mp3", ".m4a")
+# fields an album needs before it can be trusted from an import: tags and download links come from them
+ALBUM_FIELDS = ("primary_artists", "image")
 
 
 def _has_songs(answer, params):
@@ -102,6 +107,17 @@ class Database:
                 CREATE TABLE IF NOT EXISTS url_ids (
                     type TEXT NOT NULL, token TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY (type, token));
                 CREATE TABLE IF NOT EXISTS throttle (key TEXT PRIMARY KEY, value REAL);
+            """)
+        if version < 2:
+            self.conn.executescript("""
+                CREATE TABLE IF NOT EXISTS libraries (name TEXT PRIMARY KEY, root TEXT);
+                CREATE TABLE IF NOT EXISTS files (
+                    library TEXT NOT NULL REFERENCES libraries(name), path TEXT NOT NULL,
+                    collection TEXT NOT NULL, collection_id TEXT NOT NULL DEFAULT '', song_id TEXT NOT NULL,
+                    size INTEGER, requested_kbps INTEGER, fallback_status INTEGER, downloaded_at INTEGER,
+                    status TEXT NOT NULL DEFAULT 'present', PRIMARY KEY (library, path));
+                CREATE UNIQUE INDEX IF NOT EXISTS files_item ON files (library, collection, collection_id, song_id);
+                CREATE INDEX IF NOT EXISTS files_song ON files (collection, collection_id, song_id);
             """)
         self.conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self.conn.commit()
@@ -228,3 +244,177 @@ class Api:
         items = self.cached(key, fetch_all, LIST_TTL, lambda items: bool(items) and result["complete"],
                             gone=lambda items: not items and result["complete"])
         return items if isinstance(items, list) else []
+
+
+def clean_path(path):
+    """A path as stored: relative, / separators, Unicode NFC."""
+    path = unicodedata.normalize("NFC", path.replace("\\", "/"))
+    return path[2:] if path.startswith("./") else path
+
+
+_ID = r"\[([^\]/]+)\]"
+_PATTERNS = [
+    # albums from an artist page count as albums, so the album URL finds them too
+    (re.compile(rf"^Artists/[^/]* {_ID}/[^/]* {_ID}/[^/]* {_ID}\.\w+$"), lambda m: ("album", m[2], m[3])),
+    (re.compile(rf"^Artists/[^/]* {_ID}/[^/]* {_ID}\.\w+$"), lambda m: ("artist", m[1], m[2])),
+    (re.compile(rf"^Albums/[^/]* {_ID}/[^/]* {_ID}\.\w+$"), lambda m: ("album", m[1], m[2])),
+    (re.compile(rf"^Playlists/[^/]* {_ID}/[^/]* {_ID}\.\w+$"), lambda m: ("playlist", m[1], m[2])),
+    (re.compile(rf"^Songs/[^/]* {_ID}\.\w+$"), lambda m: ("song", "", m[1])),
+    (re.compile(rf"^Shows/[^/]* {_ID}/[^/]*/[^/]* {_ID}\.\w+$"), lambda m: ("show", m[1], m[2])),
+]
+
+
+def parse_path(path):
+    """(collection, collection id, song id) for a file the app wrote, or None for anything else (e.g. YouTube/)."""
+    path = clean_path(path)
+    if not path.lower().endswith(AUDIO_EXTENSIONS):
+        return None
+    for pattern, item in _PATTERNS:
+        m = pattern.match(path)
+        if m:
+            return item(m)
+    return None
+
+
+def read_listing(text):
+    """(size, path) pairs from 'size|./path' or 'size<TAB>path' lines."""
+    for line in text.splitlines():
+        size, sep, path = line.partition("|") if "|" in line else line.partition("\t")
+        if sep and size.strip().isdigit():
+            yield int(size), path.strip()
+
+
+class Library:
+    """The song files in one library: a local folder, or one known only from a listing (e.g. a phone)."""
+
+    def __init__(self, db, name=None, root=None, clock=time.time):
+        self.db = db
+        self.root = os.path.abspath(root) if root else None
+        self.name = name or clean_path(self.root)
+        self.clock = clock
+        db.conn.execute("INSERT INTO libraries (name, root) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET root = "
+                        "COALESCE(excluded.root, root)", (self.name, self.root))
+        db.conn.commit()
+
+    def relative(self, location):
+        return clean_path(os.path.relpath(location, self.root))
+
+    def check(self, item, write=True):
+        """Why to skip this song, or None to go ahead. A present row here whose file is gone is marked missing,
+        or moved to the file's new name if it was renamed; write=False (a dry run) leaves the rows as they are."""
+        rows = self.db.conn.execute(
+            "SELECT library, path, status FROM files WHERE collection = ? AND collection_id = ? AND song_id = ?",
+            item).fetchall()
+        if any(status == "deleted" for _, _, status in rows):
+            return "removed on purpose"
+        for library, path, status in rows:
+            if status != "present":
+                continue
+            if library != self.name:
+                return f"already in {library}"
+            if self.root and os.path.isfile(os.path.join(self.root, path)):
+                return "already downloaded"
+            renamed = self.find_renamed(path, item)
+            if renamed:
+                if write:
+                    self.upsert(renamed, item, os.path.getsize(os.path.join(self.root, renamed)))
+                return "already downloaded"
+            if write:
+                self.set_status(path, "missing")
+        return None
+
+    def find_renamed(self, path, item):
+        """The file of this song if it was renamed in its folder (the [id] stays in the name), else None."""
+        folder = os.path.join(self.root, os.path.dirname(path))
+        if not os.path.isdir(folder):
+            return None
+        for filename in os.listdir(folder):
+            renamed = clean_path(os.path.join(os.path.dirname(path), filename))
+            if renamed != path and parse_path(renamed) == item:
+                return renamed
+        return None
+
+    def record(self, location, item, requested_kbps=None, fallback_status=None, downloaded=False):
+        path = self.relative(location)
+        size = os.path.getsize(location) if os.path.isfile(location) else None
+        self.upsert(path, item, size, requested_kbps, fallback_status, int(self.clock()) if downloaded else None)
+
+    def upsert(self, path, item, size, requested_kbps=None, fallback_status=None, downloaded_at=None, status="present",
+               commit=True):
+        # INSERT OR REPLACE also drops another row of the same song in the same collection, e.g. under an old title
+        old = self.db.conn.execute(
+            "SELECT requested_kbps, fallback_status, downloaded_at FROM files WHERE library = ? AND path = ?",
+            (self.name, path)).fetchone() or (None, None, None)
+        self.db.conn.execute(
+            "INSERT OR REPLACE INTO files (library, path, collection, collection_id, song_id, size, requested_kbps, "
+            "fallback_status, downloaded_at, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (self.name, path, *item, size, requested_kbps or old[0], fallback_status or old[1],
+             downloaded_at or old[2], status))
+        if commit:
+            self.db.conn.commit()
+
+    def set_status(self, path, status, commit=True):
+        self.db.conn.execute("UPDATE files SET status = ? WHERE library = ? AND path = ?", (status, self.name, path))
+        if commit:
+            self.db.conn.commit()
+
+    def scan(self, entries):
+        """Record (size, path) entries as present; rows of this library that weren't seen become missing.
+        Returns (recorded, skipped, now missing)."""
+        seen, skipped = set(), 0
+        for size, path in entries:
+            path = clean_path(path)
+            item = parse_path(path)
+            if item is None:
+                skipped += 1
+                continue
+            self.upsert(path, item, size, commit=False)
+            seen.add(path)
+        missing = 0
+        for (path,) in self.db.conn.execute(
+                "SELECT path FROM files WHERE library = ? AND status = 'present'", (self.name,)).fetchall():
+            if path not in seen:
+                self.set_status(path, "missing", commit=False)
+                missing += 1
+        self.db.conn.commit()
+        return len(seen), skipped, missing
+
+    def scan_folder(self):
+        def entries():
+            for folder, _, names in os.walk(self.root):
+                for filename in names:
+                    full = os.path.join(folder, filename)
+                    yield os.path.getsize(full), self.relative(full)
+        return self.scan(entries())
+
+    def forget(self, target):
+        """Mark a file, or every file of a song ID, as removed on purpose so it isn't downloaded again.
+        Returns how many were marked."""
+        path = clean_path(os.path.relpath(target, self.root) if self.root and os.path.isabs(target) else target)
+        item = parse_path(path)
+        if item:
+            self.upsert(path, item, None, status="deleted")
+            return 1
+        marked = self.db.conn.execute("UPDATE files SET status = 'deleted' WHERE song_id = ?", (target,)).rowcount
+        self.db.conn.commit()
+        return marked
+
+
+def import_albums(db, albums, clock=time.time, rand=random.uniform):
+    """Load saved album answers (a dict of id -> answer, as in albums.json) into the cache.
+    Returns (imported, rejected ids). Albums missing fields the tags or downloads need are rejected."""
+    api = Api(None, db, clock=clock, rand=rand)
+    now = int(clock())
+    imported, rejected = 0, []
+    for album_id, album in (albums.items() if isinstance(albums, dict) else ((a.get("albumid"), a) for a in albums)):
+        songs = album.get("songs") if isinstance(album, dict) else None
+        if not songs or any(not album.get(f) for f in ALBUM_FIELDS) or any(
+                not s.get("encrypted_media_url") for s in songs):
+            rejected.append(str(album_id))
+            continue
+        key = cache_key("content.getAlbumDetails", {"albumid": str(album_id)}, ("albumid",))
+        db.put_row(key, json.dumps(album), now, api.expiry(now, POLICIES["content.getAlbumDetails"].ttl), None)
+        if album.get("perma_url"):
+            db.put_url_id("album", url_token(album["perma_url"]), str(album_id))
+        imported += 1
+    return imported, rejected

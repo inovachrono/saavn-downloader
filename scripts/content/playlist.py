@@ -25,7 +25,7 @@ class Playlist:
         playlist = self.get_playlist(playlist_id)
         print(f"Playlist: {html.unescape(playlist.get('listname', playlist_id))}")
         folder = self.manager.with_id(playlist.get("listname"), playlist_id)
-        self.manager.download_songs(playlist["songs"], PLAYLISTS, folder)
+        self.manager.download_songs(playlist["songs"], PLAYLISTS, folder, collection=("playlist", playlist_id))
 
     def start_download(self, url):
         self.download_playlist(self.get_playlist_id(url))

@@ -190,7 +190,7 @@ class FakeMP4(dict):
 
 def test_album_artist_is_the_same_on_every_track(manager):
     seen = []
-    manager.download = lambda label, location, url, tags: seen.append(tags)
+    manager.download = lambda label, location, url, tags, item=None: seen.append(tags)
     songs = [dict(SONGS[0], primary_artists="Singer A"), dict(SONGS[1], primary_artists="Singer B")]
     manager.download_songs(songs, "Albums", "Test [1]", album_artist="Laxmikant - Pyarelal")
     assert [t["album_artist"] for t in seen] == ["Laxmikant - Pyarelal"] * 2
@@ -208,7 +208,7 @@ def test_add_tags_album_artist(manager, monkeypatch):
 
 def test_album_tracks_are_numbered_in_order(manager):
     seen = []
-    manager.download = lambda label, location, url, tags: seen.append(tags)
+    manager.download = lambda label, location, url, tags, item=None: seen.append(tags)
     manager.download_songs(SONGS, "Albums", "Test [1]", numbered=True)
     assert [t["track"] for t in seen] == [(1, 3), (2, 3), (3, 3)]
     seen.clear()

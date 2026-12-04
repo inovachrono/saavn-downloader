@@ -1,4 +1,5 @@
 import getpass
+import json
 import os
 import sys
 
@@ -9,7 +10,7 @@ from scripts.content.playlist import Playlist
 from scripts.content.song import Song
 from scripts.download_manager import LimitReached, Manager
 from scripts.helper import RECOVERABLE_ERRORS, SaavnError, create_session, parse_args, scan_url
-from scripts.library import Api, Database
+from scripts.library import Api, Database, Library, import_albums, read_listing
 from scripts.saavnaccount import Account
 
 CONTENT_TYPES = {"album": Album, "playlist": Playlist, "song": Song}
@@ -77,16 +78,54 @@ def run_downloads(args, session, manager):
     return failed == 0
 
 
+def library_command(args):
+    commands = [name for name in ("scan", "scan_listing", "forget", "import_albums") if getattr(args, name) is not None]
+    return commands[0] if len(commands) == 1 else commands or None
+
+
 def check_args(args):
     if args.limit is not None and args.limit < 1:
         return "--limit must be 1 or more"
-    if args.no_db and (args.no_api or args.refresh or args.db):
-        return "--no-api, --refresh and --db need the database, so they can't be used with --no-db"
+    command = library_command(args)
+    if isinstance(command, list):
+        return "Use one of --scan, --scan-listing, --forget and --import-albums at a time"
+    if args.no_db and (args.no_api or args.refresh or args.db or args.library or command):
+        return "--no-api, --refresh, --db, --library and the library commands need the database, so they can't be used with --no-db"
+    if command == "scan_listing" and not args.library:
+        return "--scan-listing needs --library, a name for the library the listing came from"
     if args.no_api and args.refresh:
         return "Use only one of --no-api and --refresh"
     if args.no_api and args.user:
         return "-user signs in through the API, so it can't be used with --no-api"
     return None
+
+
+def run_library_command(args, db, command):
+    out_folder = args.outFolder or DOWNLOAD_DIR
+    if command == "scan":
+        library = Library(db, args.library, root=args.scan or out_folder)
+        if not os.path.isdir(library.root):
+            print(f"No folder at {library.root}")
+            return 1
+        recorded, skipped, missing = library.scan_folder()
+    elif command == "scan_listing":
+        library = Library(db, args.library)
+        with open(args.scan_listing, encoding="utf-8-sig") as f:
+            recorded, skipped, missing = library.scan(read_listing(f.read()))
+    elif command == "forget":
+        library = Library(db, args.library, root=out_folder)
+        marked = sum(library.forget(target) for target in args.forget)
+        print(f"Marked {marked} file(s) as removed on purpose")
+        return 0 if marked else 1
+    else:
+        with open(args.import_albums, encoding="utf-8-sig") as f:
+            imported, rejected = import_albums(db, json.load(f))
+        print(f"Imported {imported} album(s)")
+        if rejected:
+            print(f"Left out {len(rejected)} without the details tags need: {', '.join(rejected)}")
+        return 0
+    print(f"{library.name}: recorded {recorded} song(s), left out {skipped} other file(s), {missing} no longer there")
+    return 0
 
 
 def main(argv=None):
@@ -103,9 +142,20 @@ def main(argv=None):
         except (SaavnError, OSError) as e:
             print(f"Error: {e}")
             return 2
+        command = library_command(args)
+        if command:
+            try:
+                return run_library_command(args, db, command)
+            except (SaavnError, OSError, ValueError) as e:
+                print(f"Error: {e}")
+                return 1
+            finally:
+                db.close()
         helper.API_THROTTLE.store = db
+    out_folder = args.outFolder or DOWNLOAD_DIR
     api = Api(session, db, offline=args.no_api, refresh=args.refresh)
-    manager = Manager(session, args.outFolder or DOWNLOAD_DIR, dry_run=args.dry_run, limit=args.limit, api=api)
+    library = Library(db, args.library, root=out_folder) if db else None
+    manager = Manager(session, out_folder, dry_run=args.dry_run, limit=args.limit, api=api, library=library)
     try:
         ok = run_account(args, session, manager) if args.user else run_downloads(args, session, manager)
     except RECOVERABLE_ERRORS as e:

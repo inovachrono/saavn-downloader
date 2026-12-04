@@ -159,11 +159,11 @@ Albums downloaded from an artist page are recorded as collection `album` with th
 
 ### How downloads change
 
-The library for a run is `--library <name>`. It defaults to `downloads`, with the `-o` folder (or `Downloads/`) as its root. `download_songs`, `Song.download_song` and `Podcast.download_show` pass the song ID, collection and collection ID to `Manager.download()`. It then checks:
+The library for a run is `--library <name>`, with the `-o` folder (or `Downloads/`) as its root. Without a name, a library is known by its folder's full path, so pointing `-o` at another folder makes a separate library rather than marking every row missing. `download_songs`, `Song.download_song` and `Podcast.download_show` pass the song ID, collection and collection ID to `Manager.download()`. It then checks:
 
 1. A row with this collection, collection ID and song ID **in any library**:
    - `deleted` in any library: skip, and say it was removed on purpose.
-   - `present` in the current library: skip if the file exists; otherwise mark it `missing` and continue.
+   - `present` in the current library: skip if the file exists, or if a file with the same `[id]` is in its folder (renamed by hand); otherwise mark it `missing` and continue. A dry run doesn't change these rows.
    - `present` in another library (for example the phone): skip. Those rows are trusted, because they can't be checked from here.
 2. A file at the expected path (today's check): skip, and add the row.
 3. Otherwise download, then add the row.
