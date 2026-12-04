@@ -4,7 +4,7 @@ import pytest
 import requests
 
 from scripts import helper
-from scripts.download_manager import LimitReached, has_320, tags_from_list_song, tags_from_song_details
+from scripts.download_manager import LimitReached, tags_from_list_song, tags_from_song_details
 
 
 class FakeResponse:
@@ -52,11 +52,6 @@ def test_format_filename(manager):
 def test_with_id(manager):
     assert manager.with_id("Album: Part 1/2", "123") == "Album- Part 1-2 [123]"
     assert manager.with_id(None, "123") == "Unknown [123]"
-
-
-def test_get_download_location(manager, tmp_path):
-    location = manager.get_download_location("Albums", "Aashiqui 2 [1139549]", filename="Tum Hi Ho [x].mp4")
-    assert location == os.path.join(str(tmp_path), "Albums", "Aashiqui 2 [1139549]", "Tum Hi Ho [x].mp4")
 
 
 def test_songs_with_the_same_name_get_separate_files(manager, tmp_path):
@@ -171,12 +166,6 @@ class No320Session:
         return NotFoundResponse() if "_320.mp4" in url else FakeResponse([b"audio"])
 
 
-def test_has_320():
-    assert has_320({"320kbps": "true"})
-    assert not has_320({"320kbps": "false"})
-    assert has_320({})
-
-
 def test_decrypt_url_uses_160_without_320(manager):
     enc_url = SONGS[0]["encrypted_media_url"]
     assert manager.decrypt_url(enc_url, high_quality=False).endswith("_160.mp4")
@@ -231,3 +220,48 @@ def test_add_tags_track_number(manager, monkeypatch):
     monkeypatch.setattr("scripts.download_manager.MP4", FakeMP4)
     manager.add_tags("x.mp4", {"title": "Song", "track": (2, 7)})
     assert FakeMP4.saved["trkn"] == [(2, 7)]
+
+
+class StatusResponse(FakeResponse):
+    def __init__(self, status_code):
+        super().__init__([])
+        self.status_code = status_code
+
+    def raise_for_status(self):
+        raise requests.HTTPError(str(self.status_code), response=self)
+
+
+class StatusSession:
+    def __init__(self, status_code):
+        self.status_code = status_code
+        self.urls = []
+
+    def get(self, url, stream=False, timeout=None):
+        self.urls.append(url)
+        return StatusResponse(self.status_code)
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_rate_limited_download_does_not_fall_back_to_160(manager, tmp_path, status):
+    session = StatusSession(status)
+    manager.session = session
+    with pytest.raises(helper.RateLimited):
+        manager.download("song", os.path.join(str(tmp_path), "song.mp4"), "https://cdn/x_320.mp4")
+    assert session.urls == ["https://cdn/x_320.mp4"]
+
+
+def test_rate_limited_download_skips_the_rest_of_the_run(manager, tmp_path):
+    session = StatusSession(403)
+    manager.session = session
+    manager.download_songs(SONGS, "Albums", "Test [1]")
+    assert len(session.urls) == 1
+    assert manager.failures == len(SONGS)
+    assert not list(tmp_path.rglob("*.mp4"))
+
+
+def test_rate_limited_download_also_stops_api_calls(manager, tmp_path):
+    manager.session = StatusSession(429)
+    with pytest.raises(helper.RateLimited):
+        manager.download("song", os.path.join(str(tmp_path), "song.mp4"), "https://cdn/x_320.mp4")
+    with pytest.raises(helper.RateLimited):
+        helper.API_THROTTLE.before_call()

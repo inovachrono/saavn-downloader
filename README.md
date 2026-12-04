@@ -11,6 +11,8 @@ Download songs, albums, playlists and artists from JioSaavn in high quality (320
 - Clone your library to a new account (created by the script) or to an existing account
 - Create a new account
 
+The script waits 2 seconds between JioSaavn API calls. If JioSaavn starts rate-limiting (HTTP 403 or 429), it stops making requests for the rest of the run and finishes with errors, instead of downloading songs at a lower quality. Run it again later to get the rest.
+
 ## Installation
 
 Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then run this in the project folder:

@@ -2,6 +2,7 @@ import argparse
 import json
 import os
 import re
+import time
 
 import requests
 from tqdm import tqdm
@@ -9,6 +10,9 @@ from tqdm import tqdm
 API_URL = "https://www.jiosaavn.com/api.php"
 REQUEST_TIMEOUT = 30
 DOWNLOAD_TIMEOUT = 60
+# jiosaavn starts answering 403 after a burst of calls
+API_MIN_GAP = 2.0
+RATE_LIMIT_STATUSES = (403, 429)
 
 BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36",
@@ -43,7 +47,44 @@ class SaavnError(Exception):
     pass
 
 
+class RateLimited(SaavnError):
+    pass
+
+
 RECOVERABLE_ERRORS = (SaavnError, requests.RequestException, KeyError, IndexError, TypeError, ValueError, OSError)
+
+
+class Throttle:
+    """Spaces out api.php calls, and stops them for the rest of the run once jiosaavn starts rate-limiting."""
+
+    def __init__(self, min_gap=API_MIN_GAP, clock=time.monotonic, sleep=time.sleep):
+        self.min_gap = min_gap
+        self.clock = clock
+        self.sleep = sleep
+        self.last_call = None
+        self.blocked_by = None
+
+    def before_call(self):
+        if self.blocked_by:
+            raise RateLimited(f"JioSaavn is rate-limiting (HTTP {self.blocked_by}), no more API calls this run")
+        if self.last_call is not None:
+            wait = self.min_gap - (self.clock() - self.last_call)
+            if wait > 0:
+                self.sleep(wait)
+        self.last_call = self.clock()
+
+    def block(self, status):
+        if not self.blocked_by:
+            print(f"JioSaavn is rate-limiting (HTTP {status}), stopping API calls for this run")
+        self.blocked_by = status
+
+    def check(self, response):
+        if response.status_code in RATE_LIMIT_STATUSES:
+            self.block(response.status_code)
+            raise RateLimited(f"JioSaavn is rate-limiting (HTTP {response.status_code})")
+
+
+API_THROTTLE = Throttle()
 
 
 def create_session(headers=None):
@@ -64,7 +105,9 @@ def parse_json_payload(text):
 def api_get(session, call, **params):
     # __call can't be a keyword argument, python mangles it inside classes
     params = {"__call": call, "_format": "json", "_marker": "0", **params}
+    API_THROTTLE.before_call()
     response = session.get(API_URL, params=params, timeout=REQUEST_TIMEOUT)
+    API_THROTTLE.check(response)
     response.raise_for_status()
     return parse_json_payload(response.text)
 
@@ -77,7 +120,9 @@ def webapi_get(session, page_url, entity_type, **params):
 
 
 def api_post(session, data, url=API_URL):
+    API_THROTTLE.before_call()
     response = session.post(url, data=data, timeout=REQUEST_TIMEOUT)
+    API_THROTTLE.check(response)
     response.raise_for_status()
     return parse_json_payload(response.text)
 

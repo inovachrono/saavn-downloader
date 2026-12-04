@@ -6,7 +6,8 @@ import re
 import requests
 from mutagen.mp4 import MP4, MP4Cover
 
-from .helper import RECOVERABLE_ERRORS, REQUEST_TIMEOUT, download_file, sanitize_name
+from . import helper
+from .helper import RATE_LIMIT_STATUSES, RECOVERABLE_ERRORS, REQUEST_TIMEOUT, RateLimited, download_file, sanitize_name
 from .pyDes import ECB, PAD_PKCS5, des
 
 DES_KEY = b"38346591"
@@ -79,6 +80,7 @@ class Manager:
         self.dry_run = dry_run
         self.limit = limit
         self.count = 0
+        self.cdn_blocked_by = None
 
     def record_failure(self, message):
         self.failures += 1
@@ -108,14 +110,17 @@ class Manager:
         if self.dry_run:
             print(f"Would download: {os.path.relpath(location, self.out_folder)}")
             return False
+        if self.cdn_blocked_by:
+            raise RateLimited(f"JioSaavn is rate-limiting (HTTP {self.cdn_blocked_by}), skipped")
         print(f"Downloading {label}")
         try:
-            part_path = download_file(self.session, url, location, show_progress=True)
+            part_path = self.fetch(url, location)
         except requests.HTTPError as e:
-            if "_320.mp4" not in url or e.response is None or e.response.status_code >= 500:
+            # only a missing file means there's no 320 kbps version
+            if "_320.mp4" not in url or e.response is None or e.response.status_code != 404:
                 raise
             print("No 320 kbps version, downloading 160 kbps instead")
-            part_path = download_file(self.session, url.replace("_320.mp4", "_160.mp4"), location, show_progress=True)
+            part_path = self.fetch(url.replace("_320.mp4", "_160.mp4"), location)
         if tags:
             try:
                 self.add_tags(part_path, tags)
@@ -123,6 +128,20 @@ class Manager:
                 print(f"Error adding metadata: {e}")
         os.replace(part_path, location)
         return True
+
+    def fetch(self, url, location):
+        try:
+            return download_file(self.session, url, location, show_progress=True)
+        except requests.HTTPError as e:
+            status = e.response.status_code if e.response is not None else None
+            if status in RATE_LIMIT_STATUSES:
+                if not self.cdn_blocked_by:
+                    print(f"JioSaavn is rate-limiting downloads (HTTP {status}), stopping downloads for this run")
+                self.cdn_blocked_by = status
+                # fetching more album details is pointless now, and only adds to the load
+                helper.API_THROTTLE.block(status)
+                raise RateLimited(f"JioSaavn is rate-limiting downloads (HTTP {status})") from e
+            raise
 
     def download_songs(self, songs, *folders, album_artist=None, numbered=False):
         for position, song in enumerate(songs, start=1):

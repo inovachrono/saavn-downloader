@@ -2,6 +2,7 @@ import os
 
 import pytest
 
+from scripts import helper
 from scripts.download_manager import Manager
 from scripts.helper import create_session
 
@@ -19,6 +20,13 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if "live" in item.keywords:
             item.add_marker(skip)
+
+
+@pytest.fixture(autouse=True)
+def fresh_throttle(request, monkeypatch):
+    # every test starts unblocked; only live tests wait between api calls
+    live = request.node.get_closest_marker("live") is not None
+    monkeypatch.setattr(helper, "API_THROTTLE", helper.Throttle() if live else helper.Throttle(min_gap=0))
 
 
 @pytest.fixture
